@@ -264,17 +264,31 @@ export const loginUser = async (req, res) => {
   try {
     const { email, password } = req.body;
 
-    const user = await User.findOne({ email });
+    //  Find user + populate branch
+    const user = await User.findOne({ email }).populate(
+      "branchId",
+      "branchName branchCode"
+    );
+
     if (!user) {
-      return res.status(400).json({ message: "Email does not exist" });
+      return res.status(400).json({
+        success: false,
+        message: "Email does not exist",
+      });
     }
 
     const isMatch = await user.matchPassword(password);
     if (!isMatch) {
-      return res.status(400).json({ message: "Wrong password" });
+      return res.status(400).json({
+        success: false,
+        message: "Wrong password",
+      });
     }
 
-    const { accessToken, refreshToken } = generateTokens(user._id, "user");
+    const { accessToken, refreshToken } = generateTokens(
+      user._id,
+      "user"
+    );
 
     res.cookie("refreshToken", refreshToken, {
       httpOnly: true,
@@ -284,19 +298,28 @@ export const loginUser = async (req, res) => {
     });
 
     res.json({
+      success: true,
       message: "Login successful",
       accessToken,
       user: {
         id: user._id,
         name: user.name,
         email: user.email,
-        branchId: user.branchId,
+        branch: {
+          id: user.branchId._id,
+          branchName: user.branchId.branchName,
+          branchCode: user.branchId.branchCode,
+        },
       },
     });
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    res.status(500).json({
+      success: false,
+      message: error.message,
+    });
   }
 };
+
 
 /* ======================================================
    Refresh Access Token
