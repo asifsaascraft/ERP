@@ -3,19 +3,15 @@ import jwt from "jsonwebtoken";
 import Admin from "../models/Admin.js";
 import { generateTokens } from "../utils/generateTokens.js";
 import sendEmailWithTemplate from "../utils/sendEmail.js";
+import redisClient from "../config/redis.js";
 
-/* ======================================================
-   Admin Register (ONLY ONE ADMIN ALLOWED)
-   ====================================================== */
+/* ================= Register ================= */
+
 export const registerAdmin = async (req, res) => {
   try {
-    //  Check if any admin already exists
     const adminCount = await Admin.countDocuments();
-
     if (adminCount > 0) {
-      return res.status(400).json({
-        message: "Admin already createdd.",
-      });
+      return res.status(400).json({ message: "Admin already exists." });
     }
 
     const admin = await Admin.create(req.body);
@@ -29,20 +25,27 @@ export const registerAdmin = async (req, res) => {
   }
 };
 
-/* ======================================================
-   Admin Login
-   ====================================================== */
+/* ================= Login ================= */
+
 export const loginAdmin = async (req, res) => {
   try {
     const { email, password } = req.body;
 
     const admin = await Admin.findOne({ email });
-    if (!admin) return res.status(400).json({ message: "Email does not exist" });
+    if (!admin)
+      return res.status(400).json({ message: "Email does not exist" });
 
     const isMatch = await admin.matchPassword(password);
-    if (!isMatch) return res.status(400).json({ message: "Wrong password" });
+    if (!isMatch)
+      return res.status(400).json({ message: "Wrong password" });
 
     const { accessToken, refreshToken } = generateTokens(admin._id, "admin");
+
+    await redisClient.setEx(
+      `admin_refresh:${admin._id}`,
+      60 * 60 * 24 * 30,
+      refreshToken
+    );
 
     res.cookie("refreshToken", refreshToken, {
       httpOnly: true,
@@ -66,9 +69,8 @@ export const loginAdmin = async (req, res) => {
   }
 };
 
-/* ======================================================
-   Refresh Access Token
-   ====================================================== */
+/* ================= Refresh ================= */
+
 export const refreshAccessToken = async (req, res) => {
   try {
     const token = req.cookies.refreshToken;
@@ -76,10 +78,18 @@ export const refreshAccessToken = async (req, res) => {
 
     const decoded = jwt.verify(token, process.env.JWT_REFRESH_SECRET);
 
-    const admin = await Admin.findById(decoded.id);
-    if (!admin) return res.status(401).json({ message: "Admin not found" });
+    const stored = await redisClient.get(`admin_refresh:${decoded.id}`);
+    if (!stored || stored !== token) {
+      return res.status(401).json({ message: "Invalid refresh token" });
+    }
 
-    const { accessToken, refreshToken } = generateTokens(admin._id, "admin");
+    const { accessToken, refreshToken } = generateTokens(decoded.id, "admin");
+
+    await redisClient.setEx(
+      `admin_refresh:${decoded.id}`,
+      60 * 60 * 24 * 30,
+      refreshToken
+    );
 
     res.cookie("refreshToken", refreshToken, {
       httpOnly: true,
@@ -89,18 +99,19 @@ export const refreshAccessToken = async (req, res) => {
     });
 
     res.json({ accessToken });
-  } catch (error) {
+  } catch {
     res.status(401).json({ message: "Invalid refresh token" });
   }
 };
 
-/* ======================================================
-   Logout
-   ====================================================== */
-export const logoutAdmin = (req, res) => {
+/* ================= Logout ================= */
+
+export const logoutAdmin = async (req, res) => {
+  await redisClient.del(`admin_refresh:${req.admin._id}`);
   res.clearCookie("refreshToken");
   res.json({ message: "Logged out successfully" });
 };
+
 
 /* ======================================================
    Forgot Password

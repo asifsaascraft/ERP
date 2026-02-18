@@ -6,6 +6,7 @@ import sendEmailWithTemplate from "../utils/sendEmail.js";
 import crypto from "crypto";
 import jwt from "jsonwebtoken";
 import { generateTokens } from "../utils/generateTokens.js";
+import redisClient from "../config/redis.js";
 
 
 /* ======================================================
@@ -57,7 +58,6 @@ export const createUser = async (req, res) => {
       name,
       email,
       password: plainPassword,
-      plainPassword,
     });
 
     //  send email
@@ -289,6 +289,11 @@ export const loginUser = async (req, res) => {
       user._id,
       "user"
     );
+    await redisClient.setEx(
+      `user_refresh:${user._id}`,
+      60 * 60 * 24 * 30,
+      refreshToken
+    );
 
     res.cookie("refreshToken", refreshToken, {
       httpOnly: true,
@@ -331,10 +336,18 @@ export const refreshUserAccessToken = async (req, res) => {
 
     const decoded = jwt.verify(token, process.env.JWT_REFRESH_SECRET);
 
-    const user = await User.findById(decoded.id);
-    if (!user) return res.status(401).json({ message: "User not found" });
+    const stored = await redisClient.get(`user_refresh:${decoded.id}`);
+    if (!stored || stored !== token) {
+      return res.status(401).json({ message: "Invalid refresh token" });
+    }
 
-    const { accessToken, refreshToken } = generateTokens(user._id, "user");
+    const { accessToken, refreshToken } = generateTokens(decoded.id, "user");
+
+    await redisClient.setEx(
+      `user_refresh:${decoded.id}`,
+      60 * 60 * 24 * 30,
+      refreshToken
+    );
 
     res.cookie("refreshToken", refreshToken, {
       httpOnly: true,
@@ -344,18 +357,21 @@ export const refreshUserAccessToken = async (req, res) => {
     });
 
     res.json({ accessToken });
-  } catch (error) {
+  } catch {
     res.status(401).json({ message: "Invalid refresh token" });
   }
 };
 
+
 /* ======================================================
    Logout
    ====================================================== */
-export const logoutUser = (req, res) => {
+export const logoutUser = async (req, res) => {
+  await redisClient.del(`user_refresh:${req.user._id}`);
   res.clearCookie("refreshToken");
   res.json({ message: "Logged out successfully" });
 };
+
 
 /* ======================================================
    Forgot Password

@@ -1,5 +1,7 @@
 import mongoose from "mongoose";
 import Product from "../models/Product.js";
+import redisClient from "../config/redis.js";
+import { getPagination } from "../utils/pagination.js";
 
 /* ======================================================
    Helper: Format Mongoose Errors
@@ -33,6 +35,9 @@ export const createProduct = async (req, res) => {
       userId,
     });
 
+    const keys = await redisClient.keys(`products:${req.user._id}:*`);
+    if (keys.length) await redisClient.del(keys);
+
     res.status(201).json({
       success: true,
       message: "Product created successfully",
@@ -49,23 +54,37 @@ export const createProduct = async (req, res) => {
 export const getProducts = async (req, res) => {
   try {
     const userId = req.user._id;
+    const { page, limit, skip } = getPagination(req);
 
-    const products = await Product.find({ userId }).sort({
-      createdAt: -1,
-    });
+    const cacheKey = `products:${userId}:${page}:${limit}`;
 
-    res.json({
+    const cached = await redisClient.get(cacheKey);
+    if (cached) return res.json(JSON.parse(cached));
+
+    const total = await Product.countDocuments({ userId });
+
+    const products = await Product.find({ userId })
+      .skip(skip)
+      .limit(limit)
+      .sort({ createdAt: -1 })
+      .lean();
+
+    const response = {
       success: true,
-      count: products.length,
+      currentPage: page,
+      totalPages: Math.ceil(total / limit),
+      totalRecords: total,
       data: products,
-    });
+    };
+
+    await redisClient.setEx(cacheKey, 300, JSON.stringify(response));
+
+    res.json(response);
   } catch (error) {
-    res.status(500).json({
-      success: false,
-      message: "Failed to fetch products",
-    });
+    res.status(500).json({ success: false, message: error.message });
   }
 };
+
 
 /* ======================================================
    Get Single Product
@@ -131,6 +150,9 @@ export const updateProduct = async (req, res) => {
 
     await product.save();
 
+    const keys = await redisClient.keys(`products:${req.user._id}:*`);
+    if (keys.length) await redisClient.del(keys);
+
     res.json({
       success: true,
       message: "Product updated successfully",
@@ -166,6 +188,9 @@ export const deleteProduct = async (req, res) => {
     }
 
     await product.deleteOne();
+
+    const keys = await redisClient.keys(`products:${req.user._id}:*`);
+    if (keys.length) await redisClient.del(keys);
 
     res.json({
       success: true,

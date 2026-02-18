@@ -1,5 +1,7 @@
 import mongoose from "mongoose";
 import Branch from "../models/Branch.js";
+import redisClient from "../config/redis.js";
+import { getPagination } from "../utils/pagination.js";
 
 /* ======================================================
    Create Branch
@@ -65,6 +67,8 @@ export const createBranch = async (req, res) => {
       branchCode,
       branchGstNumber,
     });
+    const keys = await redisClient.keys("branches:*");
+    if (keys.length) await redisClient.del(keys);
 
     res.status(201).json({
       success: true,
@@ -84,20 +88,36 @@ export const createBranch = async (req, res) => {
    ====================================================== */
 export const getBranches = async (req, res) => {
   try {
-    const branches = await Branch.find().sort({ createdAt: -1 });
+    const { page, limit, skip } = getPagination(req);
+    const cacheKey = `branches:${page}:${limit}`;
 
-    res.json({
+    const cached = await redisClient.get(cacheKey);
+    if (cached) return res.json(JSON.parse(cached));
+
+    const total = await Branch.countDocuments();
+
+    const branches = await Branch.find()
+      .skip(skip)
+      .limit(limit)
+      .sort({ createdAt: -1 })
+      .lean();
+
+    const response = {
       success: true,
-      count: branches.length,
+      currentPage: page,
+      totalPages: Math.ceil(total / limit),
+      totalRecords: total,
       data: branches,
-    });
+    };
+
+    await redisClient.setEx(cacheKey, 300, JSON.stringify(response));
+
+    res.json(response);
   } catch (error) {
-    res.status(500).json({
-      success: false,
-      message: error.message,
-    });
+    res.status(500).json({ success: false, message: error.message });
   }
 };
+
 
 /* ======================================================
    Get Single Branch
@@ -195,7 +215,8 @@ export const updateBranch = async (req, res) => {
     Object.assign(branch, req.body);
 
     await branch.save();
-
+    const keys = await redisClient.keys("branches:*");
+    if (keys.length) await redisClient.del(keys);
     res.json({
       success: true,
       message: "Branch updated successfully",
@@ -233,7 +254,9 @@ export const deleteBranch = async (req, res) => {
     }
 
     await branch.deleteOne();
-
+    
+    const keys = await redisClient.keys("branches:*");
+    if (keys.length) await redisClient.del(keys);
     res.json({
       success: true,
       message: "Branch deleted successfully",

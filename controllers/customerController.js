@@ -1,5 +1,7 @@
 import mongoose from "mongoose";
 import Customer from "../models/Customer.js";
+import redisClient from "../config/redis.js";
+import { getPagination } from "../utils/pagination.js";
 
 /* ======================================================
    Helper: Format Mongoose Errors
@@ -33,6 +35,10 @@ export const createCustomer = async (req, res) => {
       userId,
     });
 
+    const keys = await redisClient.keys(`customers:${req.user._id}:*`);
+    if (keys.length) await redisClient.del(keys);
+
+
     res.status(201).json({
       success: true,
       message: "Customer created successfully",
@@ -49,21 +55,34 @@ export const createCustomer = async (req, res) => {
 export const getCustomers = async (req, res) => {
   try {
     const userId = req.user._id;
+    const { page, limit, skip } = getPagination(req);
 
-    const customers = await Customer.find({ userId }).sort({
-      createdAt: -1,
-    });
+    const cacheKey = `customers:${userId}:${page}:${limit}`;
 
-    res.json({
+    const cached = await redisClient.get(cacheKey);
+    if (cached) return res.json(JSON.parse(cached));
+
+    const total = await Customer.countDocuments({ userId });
+
+    const customers = await Customer.find({ userId })
+      .skip(skip)
+      .limit(limit)
+      .sort({ createdAt: -1 })
+      .lean();
+
+    const response = {
       success: true,
-      count: customers.length,
+      currentPage: page,
+      totalPages: Math.ceil(total / limit),
+      totalRecords: total,
       data: customers,
-    });
+    };
+
+    await redisClient.setEx(cacheKey, 300, JSON.stringify(response));
+
+    res.json(response);
   } catch (error) {
-    res.status(500).json({
-      success: false,
-      message: "Failed to fetch customers",
-    });
+    res.status(500).json({ success: false });
   }
 };
 
@@ -131,6 +150,9 @@ export const updateCustomer = async (req, res) => {
 
     await customer.save();
 
+    const keys = await redisClient.keys(`customers:${req.user._id}:*`);
+    if (keys.length) await redisClient.del(keys);
+
     res.json({
       success: true,
       message: "Customer updated successfully",
@@ -166,6 +188,9 @@ export const deleteCustomer = async (req, res) => {
     }
 
     await customer.deleteOne();
+
+    const keys = await redisClient.keys(`customers:${req.user._id}:*`);
+    if (keys.length) await redisClient.del(keys);
 
     res.json({
       success: true,
